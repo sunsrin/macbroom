@@ -17,8 +17,8 @@ Most storage cleaners for macOS fall into two categories:
 **macbroom** is built on different principles:
 - **No `sudo` Required**: Operates strictly within user-space permissions (`$HOME`).
 - **No Data Loss**: Never touches saved passwords, browser profiles, bookmarks, cookies, or history.
-- **Inspectable Before Execution**: Full `--dry-run` mode shows path and size before a single byte is touched.
-- **Process-Aware**: Detects running applications (Chrome, Edge, Android Studio, Slack, Zoom, Xcode) to avoid file lock conflicts or database corruption.
+- **Inspectable Before Execution**: `--dry-run` previews cleanup actions and reports sizes where the target can be measured.
+- **Process-Aware**: Detects running applications (Chrome, Edge, Android Studio, Slack, Zoom, Xcode) and warns before an interactive cleanup proceeds.
 - **Developer-First**: Reclaims gigabytes from package managers, build artifacts, container caches, and AI model weights.
 - **Zero External Dependencies**: Built in pure `zsh` using macOS native utilities.
 
@@ -71,7 +71,7 @@ Run recommended safe cleanups without interactive prompts:
 | Flag | Description |
 | :--- | :--- |
 | *(default)* | **Interactive mode**: Displays sizes and prompts `[y/N]` before removing each cache. |
-| `--dry-run` | **Preview mode**: Calculates and prints reclaimable sizes without deleting anything. |
+| `--dry-run` | **Preview mode**: Prints cleanup actions and available size estimates without deleting anything. |
 | `--yes` | **Unattended mode**: Runs cleanups automatically without prompts. |
 
 ### Bundle Flags
@@ -88,7 +88,10 @@ Run recommended safe cleanups without interactive prompts:
 #### Developer & Build Tools
 | Flag | Target | Description |
 | :--- | :--- | :--- |
-| `--xcode` | `~/Library/Developer/Xcode/DerivedData`, `Archives`, `DeviceSupport` | Reclaims massive build artifacts and old iOS simulator caches. |
+| `--xcode` | All three Xcode targets below | Enables all optional Xcode cleanups. |
+| `--xcode-derived-data` | `~/Library/Developer/Xcode/DerivedData` | Removes regenerable Xcode build output. |
+| `--xcode-archives` | `~/Library/Developer/Xcode/Archives` | Removes archived builds; keep any archives you may need to distribute or inspect. |
+| `--ios-device-support` | `~/Library/Developer/Xcode/iOS DeviceSupport` | Removes downloaded device support files. |
 | `--android-studio` | `~/Library/Caches/Google/AndroidStudio*` | Cleans versioned Android Studio build & system caches. |
 | `--npm-cache` | `~/.npm/_cacache` | Runs `npm cache clean --force`. |
 | `--gradle-cache` | `~/.gradle/caches` | Removes downloaded Gradle artifacts and wrapper caches. |
@@ -124,8 +127,8 @@ Run recommended safe cleanups without interactive prompts:
 | **Passwords & Keychain** | **NEVER TOUCHED** | Stored in secure macOS keychain and encrypted profile stores. |
 | **Browser History & Cookies** | **NEVER TOUCHED** | You will not be logged out of your active browser sessions. |
 | **Git Repositories & SSH Keys** | **NEVER TOUCHED** | No workspace files or `~/.ssh` keys are ever altered. |
-| **Running Applications** | **CHECKED** | Prompts or skips when an application is open to prevent locked file errors. |
-| **Root & System Files** | **NEVER TOUCHED** | The script refuses to run with `sudo` and validates every path against root/home roots. |
+| **Running Applications** | **CHECKED** | Interactive mode warns before proceeding while an app is open; `--yes` skips that app's cleanup. |
+| **Root & System Files** | **NEVER TOUCHED** | The script refuses to run as root and checks removal paths against the resolved user home directory. |
 
 ---
 

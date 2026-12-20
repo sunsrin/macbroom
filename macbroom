@@ -3,13 +3,19 @@ set -euo pipefail
 export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:${PATH:-}"
 
 MODE="interactive"
+MODE_DRY_RUN=0
+MODE_YES=0
+CLEANUP_FAILURES=0
+typeset -A APP_RUNNING_DECISIONS
 CLEAR_CHROME_SW=0
 CLEAR_CHROME_AI=0
 CLEAR_AS=0
 CLEAR_PLAYWRIGHT=0
 CLEAR_NPM=0
 CLEAR_GRADLE=0
-CLEAR_XCODE=0
+CLEAR_XCODE_DERIVED_DATA=0
+CLEAR_XCODE_ARCHIVES=0
+CLEAR_IOS_DEVICE_SUPPORT=0
 CLEAR_BUN=0
 CLEAR_CARGO=0
 CLEAR_DOCKER=0
@@ -41,7 +47,10 @@ Bundle Flags:
 
 Individual Opt-in Targets:
   Developer & Build:
-    --xcode               Remove Xcode DerivedData & iOS DeviceSupport
+    --xcode               Remove all optional Xcode data (see individual flags)
+    --xcode-derived-data  Remove Xcode DerivedData
+    --xcode-archives      Remove Xcode Archives (may contain builds you want to keep)
+    --ios-device-support  Remove downloaded iOS DeviceSupport files
     --android-studio      Remove Android Studio cache directories
     --old-android-studio  Alias for --android-studio
     --playwright          Uninstall Playwright browsers via npx
@@ -70,14 +79,16 @@ EOF
 
 for arg in "$@"; do
   case "$arg" in
-    --dry-run) MODE="dry-run" ;;
-    --yes) MODE="yes" ;;
+    --dry-run) MODE_DRY_RUN=1 ;;
+    --yes) MODE_YES=1 ;;
     --all-dev)
       CLEAR_AS=1
       CLEAR_PLAYWRIGHT=1
       CLEAR_NPM=1
       CLEAR_GRADLE=1
-      CLEAR_XCODE=1
+      CLEAR_XCODE_DERIVED_DATA=1
+      CLEAR_XCODE_ARCHIVES=1
+      CLEAR_IOS_DEVICE_SUPPORT=1
       CLEAR_BUN=1
       CLEAR_CARGO=1
       CLEAR_DOCKER=1
@@ -94,7 +105,9 @@ for arg in "$@"; do
       CLEAR_PLAYWRIGHT=1
       CLEAR_NPM=1
       CLEAR_GRADLE=1
-      CLEAR_XCODE=1
+      CLEAR_XCODE_DERIVED_DATA=1
+      CLEAR_XCODE_ARCHIVES=1
+      CLEAR_IOS_DEVICE_SUPPORT=1
       CLEAR_BUN=1
       CLEAR_CARGO=1
       CLEAR_DOCKER=1
@@ -105,7 +118,14 @@ for arg in "$@"; do
       CLEAR_LOGS=1
       CLEAR_TRASH=1
       ;;
-    --xcode) CLEAR_XCODE=1 ;;
+    --xcode)
+      CLEAR_XCODE_DERIVED_DATA=1
+      CLEAR_XCODE_ARCHIVES=1
+      CLEAR_IOS_DEVICE_SUPPORT=1
+      ;;
+    --xcode-derived-data) CLEAR_XCODE_DERIVED_DATA=1 ;;
+    --xcode-archives) CLEAR_XCODE_ARCHIVES=1 ;;
+    --ios-device-support) CLEAR_IOS_DEVICE_SUPPORT=1 ;;
     --android-studio|--old-android-studio) CLEAR_AS=1 ;;
     --playwright) CLEAR_PLAYWRIGHT=1 ;;
     --npm-cache) CLEAR_NPM=1 ;;
@@ -130,12 +150,35 @@ for arg in "$@"; do
   esac
 done
 
+if [[ "$MODE_DRY_RUN" -eq 1 && "$MODE_YES" -eq 1 ]]; then
+  echo "Options --dry-run and --yes cannot be used together." >&2
+  exit 2
+elif [[ "$MODE_DRY_RUN" -eq 1 ]]; then
+  MODE="dry-run"
+elif [[ "$MODE_YES" -eq 1 ]]; then
+  MODE="yes"
+fi
+
 if [[ "$(uname -s)" != "Darwin" ]]; then
   echo "This script is intended for macOS."
   exit 1
 fi
 
-HOME_DIR="$HOME"
+if (( EUID == 0 )); then
+  echo "[error] Refusing to run as root. Run macbroom as your normal user without sudo." >&2
+  exit 1
+fi
+
+if [[ -z "${HOME:-}" ]]; then
+  echo "[error] HOME is empty; refusing to choose cleanup paths." >&2
+  exit 1
+fi
+
+HOME_DIR="${HOME:A}"
+if [[ -z "$HOME_DIR" || "$HOME_DIR" == "/" || ! -d "$HOME_DIR" ]]; then
+  echo "[error] HOME does not resolve to a usable user directory; refusing to continue." >&2
+  exit 1
+fi
 
 get_avail_kb() {
   local -a df_line
@@ -156,7 +199,7 @@ format_kb() {
 
 human_size() {
   local p="$1"
-  if [[ -e "$p" ]]; then
+  if [[ -e "$p" || -L "$p" ]]; then
     local out
     out="$(du -sh "$p" 2>/dev/null || true)"
     if [[ -n "$out" ]]; then
@@ -165,8 +208,65 @@ human_size() {
       echo "${parts[1]}"
       return 0
     fi
+    echo "unavailable"
+    return 0
   fi
   echo "0B"
+}
+
+validate_home_target() {
+  local target_dir="$1"
+  if [[ -z "$target_dir" || "$target_dir" == "/" || "$target_dir" == "$HOME_DIR" || "$target_dir" == "$HOME_DIR/" ]]; then
+    echo "[error] Refusing to remove invalid or root path: '$target_dir'" >&2
+    return 1
+  fi
+  if [[ "$target_dir" != "$HOME_DIR/"* || "$target_dir" == *"/../"* || "$target_dir" == */.. || "$target_dir" == *"/./"* || "$target_dir" == */. ]]; then
+    echo "[error] Refusing to remove path outside the home directory: '$target_dir'" >&2
+    return 1
+  fi
+
+  local resolved_home resolved_parent parent_dir
+  parent_dir="${target_dir:h}"
+  resolved_home="$(cd -P -- "$HOME_DIR" 2>/dev/null && pwd)" || {
+    echo "[error] Could not resolve home directory: '$HOME_DIR'" >&2
+    return 1
+  }
+  resolved_parent="$(cd -P -- "$parent_dir" 2>/dev/null && pwd)" || {
+    echo "[error] Could not resolve target parent directory: '$parent_dir'" >&2
+    return 1
+  }
+  if [[ "$resolved_parent" != "$resolved_home" && "$resolved_parent" != "$resolved_home/"* ]]; then
+    echo "[error] Refusing to remove a path whose parent resolves outside the home directory: '$target_dir'" >&2
+    return 1
+  fi
+}
+
+remove_target() {
+  local target_dir="$1"
+  if ! validate_home_target "$target_dir"; then
+    CLEANUP_FAILURES=$(( CLEANUP_FAILURES + 1 ))
+    return 1
+  fi
+  if rm -rf -- "$target_dir"; then
+    return 0
+  else
+    local exit_code=$?
+    echo "[error] Could not fully remove '$target_dir' (exit $exit_code)." >&2
+    CLEANUP_FAILURES=$(( CLEANUP_FAILURES + 1 ))
+    return 1
+  fi
+}
+
+run_cleanup_command() {
+  local label="$1"
+  shift
+  if "$@"; then
+    echo "[done] $label completed."
+  else
+    local exit_code=$?
+    echo "[error] $label failed (exit $exit_code); continuing with the remaining targets." >&2
+    CLEANUP_FAILURES=$(( CLEANUP_FAILURES + 1 ))
+  fi
 }
 
 confirm() {
@@ -191,19 +291,31 @@ is_app_running() {
 check_app_running() {
   local app_name="$1"
   if is_app_running "$app_name"; then
+    local prior_decision="${APP_RUNNING_DECISIONS[$app_name]-}"
+    if [[ "$prior_decision" == "allow" ]]; then
+      return 0
+    elif [[ "$prior_decision" == "skip" ]]; then
+      echo "       [skip] Cleanup already skipped for this running app."
+      return 1
+    fi
+
     echo
     echo "[warn] $app_name is currently running."
     if [[ "$MODE" == "yes" ]]; then
       echo "       Skipping cache cleanup for $app_name to avoid file corruption."
+      APP_RUNNING_DECISIONS[$app_name]="skip"
       return 1
     elif [[ "$MODE" == "dry-run" ]]; then
       echo "       [notice] Quit $app_name before running the actual cleanup."
+      APP_RUNNING_DECISIONS[$app_name]="allow"
       return 0
     else
-      if ! confirm "Quit $app_name and continue, or skip this cleanup?"; then
+      if ! confirm "Continue cleanup while $app_name is still running? This may cause incomplete cleanup."; then
         echo "       [skip] Skipped."
+        APP_RUNNING_DECISIONS[$app_name]="skip"
         return 1
       fi
+      APP_RUNNING_DECISIONS[$app_name]="allow"
     fi
   fi
   return 0
@@ -213,13 +325,13 @@ remove_dir() {
   local label="$1"
   local target_dir="$2"
 
-  if [[ -z "$target_dir" || "$target_dir" == "/" || "$target_dir" == "$HOME_DIR" || "$target_dir" == "$HOME_DIR/" ]]; then
-    echo "[error] Refusing to remove invalid or root path: '$target_dir'" >&2
-    return 1
+  if [[ ! -e "$target_dir" && ! -L "$target_dir" ]]; then
+    echo "[skip] $label: already absent"
+    return 0
   fi
 
-  if [[ ! -e "$target_dir" ]]; then
-    echo "[skip] $label: already absent"
+  if ! validate_home_target "$target_dir"; then
+    CLEANUP_FAILURES=$(( CLEANUP_FAILURES + 1 ))
     return 0
   fi
 
@@ -235,8 +347,9 @@ remove_dir() {
   fi
 
   if confirm "  Remove this cache?"; then
-    rm -rf -- "$target_dir"
-    echo "  [done] removed"
+    if remove_target "$target_dir"; then
+      echo "  [done] removed"
+    fi
   else
     echo "  [skip] kept"
   fi
@@ -261,8 +374,7 @@ if command -v brew >/dev/null 2>&1; then
   if [[ "$MODE" == "dry-run" ]]; then
     echo "[dry-run] Homebrew cleanup not executed."
   elif confirm "Run 'brew cleanup' now?"; then
-    brew cleanup
-    echo "[done] Homebrew cleanup completed."
+    run_cleanup_command "Homebrew cleanup" brew cleanup
   else
     echo "[skip] Homebrew cleanup."
   fi
@@ -281,8 +393,7 @@ if command -v python3 >/dev/null 2>&1; then
     if [[ "$MODE" == "dry-run" ]]; then
       echo "[dry-run] would run: python3 -m pip cache purge"
     elif confirm "Purge pip's download/wheel cache?"; then
-      python3 -m pip cache purge
-      echo "[done] pip cache purged."
+      run_cleanup_command "pip cache purge" python3 -m pip cache purge
     else
       echo "[skip] pip cache."
     fi
@@ -361,22 +472,15 @@ fi
 # ------------------------------------------------------------
 AI_MODEL="$HOME_DIR/Library/Application Support/Google/Chrome/OptGuideOnDeviceModel"
 if [[ "$CLEAR_CHROME_AI" -eq 1 ]]; then
-  if [[ -e "$AI_MODEL" ]]; then
-    echo
-    echo "Chrome On-Device AI model: $(human_size "$AI_MODEL")"
-    echo "Path: $AI_MODEL"
-    echo "NOTE: Prefer turning off Chrome's On-device AI setting first."
-    echo "      Chrome may download the model again if the feature remains enabled."
-    if [[ "$MODE" == "dry-run" ]]; then
-      echo "[dry-run] would remove the model directory."
-    elif confirm "Remove the Chrome On-device AI model directory anyway?"; then
-      rm -rf -- "$AI_MODEL"
-      echo "[done] On-device model directory removed."
+  if check_app_running "Google Chrome"; then
+    if [[ -e "$AI_MODEL" || -L "$AI_MODEL" ]]; then
+      echo
+      echo "NOTE: Prefer turning off Chrome's On-device AI setting first."
+      echo "      Chrome may download the model again if the feature remains enabled."
+      remove_dir "Chrome On-Device AI model" "$AI_MODEL"
     else
-      echo "[skip] Chrome On-device AI model."
+      echo "[skip] Chrome On-device AI model not found."
     fi
-  else
-    echo "[skip] Chrome On-device AI model not found."
   fi
 else
   echo
@@ -390,10 +494,10 @@ if [[ "$CLEAR_PLAYWRIGHT" -eq 1 ]]; then
   if command -v npx >/dev/null 2>&1; then
     echo
     if [[ "$MODE" == "dry-run" ]]; then
+      echo "[info] No reliable size estimate is available because the Playwright browser path can be customized."
       echo "[dry-run] would run: npx playwright uninstall --all"
     elif confirm "Remove Playwright-managed browsers?"; then
-      npx playwright uninstall --all
-      echo "[done] Playwright browsers removed."
+      run_cleanup_command "Playwright browser removal" npx playwright uninstall --all
     else
       echo "[skip] Playwright."
     fi
@@ -416,8 +520,7 @@ if [[ "$CLEAR_NPM" -eq 1 ]]; then
     if [[ "$MODE" == "dry-run" ]]; then
       echo "[dry-run] would run: npm cache clean --force"
     elif confirm "Clean npm cache?"; then
-      npm cache clean --force
-      echo "[done] npm cache cleaned."
+      run_cleanup_command "npm cache cleanup" npm cache clean --force
     else
       echo "[skip] npm cache."
     fi
@@ -440,17 +543,23 @@ else
 fi
 
 # ------------------------------------------------------------
-# 12. Xcode DerivedData (OPTIONAL)
+# 12. Xcode data (OPTIONAL)
 # ------------------------------------------------------------
-if [[ "$CLEAR_XCODE" -eq 1 ]]; then
+if [[ "$CLEAR_XCODE_DERIVED_DATA" -eq 1 || "$CLEAR_XCODE_ARCHIVES" -eq 1 || "$CLEAR_IOS_DEVICE_SUPPORT" -eq 1 ]]; then
   if check_app_running "Xcode"; then
-    remove_dir "Xcode DerivedData" "$HOME_DIR/Library/Developer/Xcode/DerivedData"
-    remove_dir "Xcode Archives" "$HOME_DIR/Library/Developer/Xcode/Archives"
-    remove_dir "iOS DeviceSupport" "$HOME_DIR/Library/Developer/Xcode/iOS DeviceSupport"
+    if [[ "$CLEAR_XCODE_DERIVED_DATA" -eq 1 ]]; then
+      remove_dir "Xcode DerivedData" "$HOME_DIR/Library/Developer/Xcode/DerivedData"
+    fi
+    if [[ "$CLEAR_XCODE_ARCHIVES" -eq 1 ]]; then
+      remove_dir "Xcode Archives" "$HOME_DIR/Library/Developer/Xcode/Archives"
+    fi
+    if [[ "$CLEAR_IOS_DEVICE_SUPPORT" -eq 1 ]]; then
+      remove_dir "iOS DeviceSupport" "$HOME_DIR/Library/Developer/Xcode/iOS DeviceSupport"
+    fi
   fi
 else
   echo
-  echo "[info] Xcode DerivedData is NOT touched by default. Use --xcode to clean."
+  echo "[info] Xcode data is NOT touched by default. Use --xcode or an individual Xcode flag to clean."
 fi
 
 # ------------------------------------------------------------
@@ -464,8 +573,7 @@ if [[ "$CLEAR_BUN" -eq 1 ]]; then
     if [[ "$MODE" == "dry-run" ]]; then
       echo "[dry-run] would run: bun pm cache rm"
     elif confirm "Purge Bun package cache?"; then
-      bun pm cache rm
-      echo "[done] Bun cache purged."
+      run_cleanup_command "Bun cache purge" bun pm cache rm
     else
       echo "[skip] Bun cache."
     fi
@@ -499,8 +607,7 @@ if [[ "$CLEAR_DOCKER" -eq 1 ]]; then
       if [[ "$MODE" == "dry-run" ]]; then
         echo "[dry-run] would run: docker system prune -f"
       elif confirm "Prune unused Docker containers, networks, images?"; then
-        docker system prune -f
-        echo "[done] Docker system prune completed."
+        run_cleanup_command "Docker system prune" docker system prune -f
       else
         echo "[skip] Docker prune."
       fi
@@ -570,11 +677,29 @@ if [[ "$CLEAR_TRASH" -eq 1 ]]; then
     echo
     echo "User Trash: $TRASH_SIZE"
     echo "  $TRASH_DIR"
-    if [[ "$MODE" == "dry-run" ]]; then
+    if [[ "$TRASH_SIZE" == "unavailable" ]]; then
+      echo "  [error] Could not inspect Trash contents. Check Terminal's Full Disk Access and permissions; skipping."
+      CLEANUP_FAILURES=$(( CLEANUP_FAILURES + 1 ))
+    elif [[ "$MODE" == "dry-run" ]]; then
       echo "  [dry-run] would empty Trash"
     elif confirm "Empty the Trash?"; then
-      rm -rf -- "$TRASH_DIR"/*(N) "$TRASH_DIR"/.*(N) 2>/dev/null || true
-      echo "  [done] Trash emptied."
+      trash_failed=0
+      trash_item_count=0
+      for trash_item in "$TRASH_DIR"/*(N) "$TRASH_DIR"/.*(N); do
+        trash_item_count=$(( trash_item_count + 1 ))
+        if ! remove_target "$trash_item"; then
+          trash_failed=1
+        fi
+      done
+      if [[ "$trash_failed" -eq 0 ]]; then
+        if (( trash_item_count == 0 )); then
+          echo "  [done] Trash was already empty."
+        else
+          echo "  [done] Trash emptied."
+        fi
+      else
+        echo "  [error] Trash was only partially emptied."
+      fi
     else
       echo "  [skip] Trash kept."
     fi
@@ -602,7 +727,13 @@ DIFF_KB=$(( END_AVAIL_KB - START_AVAIL_KB ))
 
 echo
 if [[ "$MODE" == "dry-run" ]]; then
-  echo "Summary: Dry run complete. No files were removed."
+  if (( CLEANUP_FAILURES > 0 )); then
+    echo "Summary: Dry run complete. No files were removed. $CLEANUP_FAILURES issue(s) were reported."
+  else
+    echo "Summary: Dry run complete. No files were removed."
+  fi
+elif (( CLEANUP_FAILURES > 0 )); then
+  echo "Summary: Cleanup finished with $CLEANUP_FAILURES error(s). Available disk space: $(format_kb "$END_AVAIL_KB")."
 elif (( DIFF_KB > 0 )); then
   echo "Summary: Successfully reclaimed $(format_kb "$DIFF_KB") of disk space!"
 else
@@ -611,3 +742,7 @@ fi
 
 echo "Note: macOS APFS and System Settings may take a few moments to recalculate storage categories."
 echo
+
+if (( CLEANUP_FAILURES > 0 )); then
+  exit 1
+fi

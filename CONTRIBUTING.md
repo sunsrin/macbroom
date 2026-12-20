@@ -15,9 +15,9 @@ When proposing any changes or new cleanup targets, please adhere to these non-ne
    - Only universally safe, self-regenerating caches belong in the default interactive pass.
    - Any cache that requires re-downloading large dependencies (e.g. Playwright browsers, Docker images, Xcode DerivedData, AI model weights) or affects offline PWAs must be placed behind an explicit opt-in flag.
 3. **Inspectable & Dry-Run Capable**:
-   - Every single cleanup target must support `--dry-run` and report accurate human-readable sizes before deletion.
+   - Every cleanup target must support `--dry-run` and show an accurate human-readable size when the target can be measured. If a tool does not expose a reliable estimate, say so clearly.
 4. **Process Awareness**:
-   - If a target directory belongs to an active desktop application (e.g., Slack, Chrome, Xcode), use `check_app_running` to verify the application is closed before attempting deletion.
+   - If a target directory belongs to an active desktop application (e.g., Slack, Chrome, Xcode), use `check_app_running` to detect it. Interactive cleanup must explain the risk before offering to proceed; unattended cleanup must skip it.
 5. **No External Dependencies**:
    - Keep the script written in native `zsh` relying only on standard macOS system utilities. Avoid requiring Python, Node, or third-party CLI packages to run the base script.
 
