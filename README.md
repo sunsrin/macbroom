@@ -26,20 +26,38 @@ Most storage cleaners for macOS fall into two categories:
 
 ## Quick Start
 
-### 1. Clone & Set Permissions
+### 1. Install
+
+#### Homebrew (Recommended)
+
+```bash
+brew install sunsrin/tap/macbroom
+```
+
+To install the latest commit from `main` instead of a tagged release:
+
+```bash
+brew install --HEAD sunsrin/tap/macbroom
+```
+
+#### Manual (from source)
 
 ```bash
 git clone https://github.com/sunsrin/macbroom.git
 cd macbroom
 chmod +x macbroom
+# Optional: make it available on your PATH
+ln -s "$PWD/macbroom" ~/.local/bin/macbroom
 ```
+
+*(If you run it directly without installing to `PATH`, prefix commands below with `./`.)*
 
 ### 2. Preview First (Recommended)
 
 Always start with a dry run to inspect what would be cleaned without modifying anything:
 
 ```bash
-./macbroom --dry-run
+macbroom --dry-run
 ```
 
 ### 3. Run Interactive Cleanup
@@ -47,7 +65,7 @@ Always start with a dry run to inspect what would be cleaned without modifying a
 Prompts you with `[y/N]` before each individual directory or tool cache:
 
 ```bash
-./macbroom
+macbroom
 ```
 
 ### 4. Automated Cleanup (Non-Interactive)
@@ -55,7 +73,7 @@ Prompts you with `[y/N]` before each individual directory or tool cache:
 Run recommended safe cleanups without interactive prompts:
 
 ```bash
-./macbroom --yes
+macbroom --yes
 ```
 
 ---
@@ -63,7 +81,7 @@ Run recommended safe cleanups without interactive prompts:
 ## Usage & Flag Reference
 
 ```bash
-./macbroom [modes] [options]
+macbroom [modes] [options]
 ```
 
 ### Modes
@@ -136,17 +154,17 @@ Run recommended safe cleanups without interactive prompts:
 
 #### 1. Clean default caches and developer tools:
 ```bash
-./macbroom --all-dev
+macbroom --all-dev
 ```
 
 #### 2. Full disk audit preview (see all reclaimable space):
 ```bash
-./macbroom --dry-run --full
+macbroom --dry-run --full
 ```
 
 #### 3. Unattended clean with specific targets:
 ```bash
-./macbroom --yes --xcode --npm-cache --gradle-cache --trash
+macbroom --yes --xcode --npm-cache --gradle-cache --trash
 ```
 
 ---
