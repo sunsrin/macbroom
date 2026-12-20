@@ -1,0 +1,99 @@
+name: Update Homebrew Tap
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to publish (e.g. v0.1.0)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  update-tap:
+    if: github.event_name == 'workflow_dispatch' || !github.event.release.prerelease
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check tap token
+        env:
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_GITHUB_TOKEN }}
+        run: |
+          if [ -z "$TAP_TOKEN" ]; then
+            echo "::error::Missing HOMEBREW_TAP_GITHUB_TOKEN secret. Add a fine-grained PAT with Contents read/write access to sunsrin/homebrew-tap."
+            exit 1
+          fi
+
+      - name: Resolve tag and tarball SHA256
+        id: release
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG="$INPUT_TAG"
+          else
+            TAG="$RELEASE_TAG"
+          fi
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Unexpected tag format: $TAG"
+            exit 1
+          fi
+          URL="https://github.com/sunsrin/macbroom/archive/refs/tags/${TAG}.tar.gz"
+          curl -fsSL "$URL" -o release.tar.gz
+          SHA256="$(sha256sum release.tar.gz | awk '{print $1}')"
+          rm -f release.tar.gz
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "url=$URL" >> "$GITHUB_OUTPUT"
+          echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout homebrew-tap
+        uses: actions/checkout@v4
+        with:
+          repository: sunsrin/homebrew-tap
+          token: ${{ secrets.HOMEBREW_TAP_GITHUB_TOKEN }}
+          path: homebrew-tap
+
+      - name: Update formula
+        env:
+          URL: ${{ steps.release.outputs.url }}
+          SHA256: ${{ steps.release.outputs.sha256 }}
+        run: |
+          mkdir -p homebrew-tap/Formula
+          cat > homebrew-tap/Formula/macbroom.rb <<EOF
+          class Macbroom < Formula
+            desc "Transparent, safe, zero-dependency storage cleanup tool for macOS"
+            homepage "https://github.com/sunsrin/macbroom"
+            url "${URL}"
+            sha256 "${SHA256}"
+            license "MIT"
+            head "https://github.com/sunsrin/macbroom.git", branch: "main"
+
+            def install
+              bin.install "macbroom"
+            end
+
+            test do
+              assert_match "macbroom", shell_output("#{bin}/macbroom --help")
+            end
+          end
+          EOF
+
+      - name: Commit and push formula
+        working-directory: homebrew-tap
+        env:
+          TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          if git diff --quiet -- Formula/macbroom.rb && [ -n "$(git ls-files Formula/macbroom.rb)" ]; then
+            echo "Formula already up to date."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/macbroom.rb
+          git commit -m "macbroom ${TAG}"
+          git push
